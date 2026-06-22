@@ -157,6 +157,14 @@ Gomez et al., *Understanding BBRv2 using FABRIC*; ESnet/Dropbox
   `UpdateCyclePhase`.
 - AQM scenarios (CoDel / RED), N-vs-N flow fairness, and buffer sweeps.
 
+- BBR version 3 addition:
+  Sources:
+  Aruuni/ns3-bbrv3 (https://github.com/Aruuni/ns3-bbrv3)
+  google/bbr (v3 branch) (https://github.com/google/bbr/tree/v3)
+  BBRv3 open-source release announcement (IETF 117) (https://groups.google.com/g/bbr-dev/c/X3AHtx3_tG8)
+  ns-3 TCP models (BBR support) (https://www.nsnam.org/docs/models/html/tcp.html)
+
+
 ---
 
 ## About ns-allinone
