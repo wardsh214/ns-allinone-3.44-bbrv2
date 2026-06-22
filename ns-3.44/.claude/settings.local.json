@@ -1,0 +1,34 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(./ns3 build *)",
+      "Bash(./ns3 run *)",
+      "Bash(python3 *)",
+      "Bash(pip install *)",
+      "Bash(powershell.exe *)",
+      "Bash(gh api *)",
+      "WebFetch(domain:github.com)",
+      "Bash(cp /home/ward/ns-allinone-3.44/ns-3.44/src/internet/model/tcp-bbr.cc /home/ward/ns-allinone-3.44/ns-3.44/src/internet/model/tcp-bbr.cc.bak)",
+      "Bash(cp /home/ward/ns-allinone-3.44/ns-3.44/src/internet/model/tcp-bbr.h /home/ward/ns-allinone-3.44/ns-3.44/src/internet/model/tcp-bbr.h.bak)",
+      "Bash(wget -q \"https://raw.githubusercontent.com/lanigan23/BBRv2-Eval-ns-3/master/src/internet/model/tcp-bbr.h\" -O tcp-bbr.h)",
+      "Bash(wget -q \"https://raw.githubusercontent.com/lanigan23/BBRv2-Eval-ns-3/master/src/internet/model/tcp-bbr.cc\" -O tcp-bbr.cc)",
+      "Bash(xargs ls -lt)",
+      "WebSearch",
+      "Bash(grep -nA12 \"enum.*Variant\\\\|BBR_V1\\\\|BBR_V2\" src/internet/model/tcp-bbr.h)",
+      "Bash(grep -nA15 \"TcpBbr::UpdateRound\" src/internet/model/tcp-bbr.cc.bak)",
+      "Bash(grep -nA30 \"^TcpBbr::CongControl\" src/internet/model/tcp-bbr.cc.bak)",
+      "Bash(sort -t: -k1)",
+      "Bash(awk '{print}')",
+      "Bash(grep -nA3 \"CongControl\\\\|HasCongControl\\\\|PktsAcked\" src/internet/model/tcp-congestion-ops.h)",
+      "Bash(grep -nA8 \"TcpBbr::PktsAcked\" src/internet/model/tcp-bbr.cc.bak)",
+      "Bash(awk '/^TcpBbr::InFlight/{f=1} f{print NR\": \"$0} f&&/^}/{exit}' tcp-bbr.cc)",
+      "WebFetch(domain:raw.githubusercontent.com)",
+      "Bash(grep -niA3 'EnableEcn\\\\|\"Ecn\"' src/internet/model/tcp-bbr.cc)",
+      "WebFetch(domain:research.cec.sc.edu)",
+      "WebFetch(domain:www3.cs.stonybrook.edu)",
+      "Bash(gh --version)",
+      "Bash(gh auth *)",
+      "Bash(git config *)"
+    ]
+  }
+}

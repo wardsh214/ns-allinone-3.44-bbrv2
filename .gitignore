@@ -1,0 +1,50 @@
+# ---- ns-3 build artifacts ----
+ns-3.44/build/
+ns-3.44/cmake-cache/
+ns-3.44/.lock-*
+cmake-cache/
+build/
+
+# ---- simulation outputs (regenerable) ----
+ns-3.44/results/
+ns-3.44/*.csv
+ns-3.44/*.pcap
+ns-3.44/*.tr
+ns-3.44/*.xml
+ns-3.44/*.routes
+ns-3.44/*.flowmon
+
+# ---- netanim / bake build artifacts ----
+netanim-3.109/Makefile
+netanim-3.109/NetAnim
+netanim-3.109/*.o
+netanim-3.109/moc_*.cpp
+netanim-3.109/qrc_*.cpp
+bake/source/
+bake/build/
+
+# ---- compiled objects / libs ----
+*.o
+*.so
+*.a
+*.lo
+*.la
+*.slo
+*.dylib
+
+# ---- python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ---- editor / OS ----
+*.swp
+*~
+.DS_Store
+
+# ---- ns-3 CMake leftovers ----
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
