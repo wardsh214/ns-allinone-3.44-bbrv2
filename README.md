@@ -8,7 +8,7 @@ within the same ns-3 release.
 Stock ns-3.44 ships only **BBRv1**. The BBRv2 logic here was ported from the
 reference implementation
 [lanigan23/BBRv2-Eval-ns-3](https://github.com/lanigan23/BBRv2-Eval-ns-3)
-(which targets ns-3.27) and adapted properly to the ns-3.44 APIs with change in the probeRTT functions(now it goes to hild the BDP)
+(which targets ns-3.27) and adapted properly to the ns-3.44 APIs with change in the probeRTT functions (now it goes to hild the BDP)
 
 ---
 
