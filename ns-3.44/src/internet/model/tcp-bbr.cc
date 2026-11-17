@@ -85,6 +85,10 @@ TcpBbr::GetTypeId (void)
                    BooleanValue (false),
                    MakeBooleanAccessor (&TcpBbr::m_enableExp),
                    MakeBooleanChecker ())
+    .AddTraceSource ("BbrPhase",
+                     "BBR state or ProbeBW phase changed: (state, cycle index, inflight_hi bytes)",
+                     MakeTraceSourceAccessor (&TcpBbr::m_phaseTrace),
+                     "ns3::TracedValueCallback::Uint32")
   ;
   return tid;
 }
@@ -225,6 +229,7 @@ TcpBbr::AdvanceCyclePhase ()
   NS_LOG_FUNCTION (this);
   m_cycleStamp = Simulator::Now ();
   m_cycleIndex = (m_cycleIndex + 1) % GAIN_CYCLE_LENGTH;
+  m_phaseTrace (m_state, m_cycleIndex, m_inflightHi);
   if (m_variant == BbrVar::BBR_HSR) 
     {
       m_pacingGain = PACING_GAIN_CYCLE_HSR [m_cycleIndex];
@@ -322,6 +327,13 @@ TcpBbr::EnterProbeBW (Ptr<TcpSocketState> tcb)
 {
   NS_LOG_FUNCTION (this);
   SetBbrState (BbrMode_t::BBR_PROBE_BW);
+  if (m_variant == BbrVar::BBR_V2)
+    {
+      // BBRv2 uses cwnd_gain = 2 throughout ProbeBW (Linux: bbr->params.cwnd_gain); the
+      // inflight bounds (inflight_hi, headroom, inflight_lo) then cap the window. Without
+      // this the gain kept its previous value: 2.89 after Drain, and 1 after any ProbeRTT.
+      m_cWndGain = 2;
+    }
   if (m_variant == BbrVar::BBR_V2 && m_cycleIndex == BbrBwPhase::BBR_BW_PROBE_NS)
     {
       EnterProbeDown (tcb);
@@ -362,7 +374,9 @@ void
 TcpBbr::UpdateRTprop (Ptr<TcpSocketState> tcb)
 {
   NS_LOG_FUNCTION (this << tcb);
-  m_rtPropExpired = Simulator::Now () > (m_rtPropStamp + m_rtPropFilterLen);
+  // BBRv1 probes RTT when RTprop was not refreshed for 10 s; BBRv2 does so after 5 s.
+  Time rtPropWindow = (m_variant == BbrVar::BBR_V2) ? m_probeRttIntervalV2 : m_rtPropFilterLen;
+  m_rtPropExpired = Simulator::Now () > (m_rtPropStamp + rtPropWindow);
   if (tcb->m_lastRtt >= Seconds (0) && (tcb->m_lastRtt <= m_rtProp || m_rtPropExpired))
     {
       if (m_variant == BbrVar::BBR_HSR)
@@ -529,7 +543,10 @@ TcpBbr::ModulateCwndForRecovery (Ptr<TcpSocketState> tcb, const RateSample * rs)
   NS_LOG_FUNCTION (this << tcb << rs);
   if ( rs->m_bytesLoss > 0)
     {
-      tcb->m_cWnd = std::max (tcb->m_cWnd.Get () - rs->m_bytesLoss, tcb->m_segmentSize);
+      // Signed arithmetic: the lost bytes can exceed cwnd, and an unsigned subtraction
+      // would wrap around to ~4 GB instead of flooring at one segment.
+      int64_t reduced = (int64_t) tcb->m_cWnd.Get () - (int64_t) rs->m_bytesLoss;
+      tcb->m_cWnd = (uint32_t) std::max<int64_t> (reduced, tcb->m_segmentSize);
     }
 
   if (m_packetConservation)
@@ -643,7 +660,7 @@ TcpBbr::UpdateModelAndState (Ptr<TcpSocketState> tcb, const RateSample * rs)
     {
       if (m_enableExp)
         {
-          m_ecnFactor = 1 / 2;
+          m_ecnFactor = 1.0 / 2;
         }
       if (m_roundStart)
         {
@@ -673,7 +690,7 @@ TcpBbr::UpdateControlParameters (Ptr<TcpSocketState> tcb, const RateSample * rs)
   if (m_variant == BbrVar::BBR_V2)
     {
       BoundCwndForInflightModel (tcb);
-      m_lossInCycle |= rs->m_bytesLoss > 0;
+      m_lossInCycle |= m_freshLost > 0;
       m_ecnInCycle |= m_deliveredEce > 0;
     }
 }
@@ -701,6 +718,7 @@ TcpBbr::SetBbrState (BbrMode_t mode)
   NS_LOG_FUNCTION (this << mode);
   NS_LOG_DEBUG (Simulator::Now () << " Changing from " << WhichState (m_state) << " to " << WhichState (mode));
   m_state = mode;
+  m_phaseTrace (m_state, m_cycleIndex, m_inflightHi);
 }
 
 uint32_t
@@ -744,8 +762,58 @@ TcpBbr::CongControl (Ptr<TcpSocketState> tcb,
 {
   NS_LOG_FUNCTION (this << tcb << &rs);
   m_delivered = rc.m_delivered;
+  if (m_variant == BbrVar::BBR_V2 && m_enableEcn)
+    {
+      // The socket sets ECN_ECE_RCVD while processing an ACK that echoes CE, so
+      // count the bytes this ACK (S)ACKed as CE-marked delivered data.
+      m_isEce = tcb->m_ecnState == TcpSocketState::ECN_ECE_RCVD;
+      if (m_isEce)
+        {
+          m_deliveredEce += rs.m_ackedSacked;
+          m_ecnInRound = 1;
+          NS_LOG_DEBUG ("ECE: delivered_ce=" << m_deliveredEce << " delivered=" << m_delivered);
+        }
+    }
+  if (m_variant == BbrVar::BBR_V2)
+    {
+      UpdateFlightLoss (tcb);
+    }
   UpdateModelAndState (tcb, &rs);
   UpdateControlParameters (tcb, &rs);
+}
+
+void
+TcpBbr::UpdateFlightLoss (Ptr<TcpSocketState> tcb)
+{
+  NS_LOG_FUNCTION (this << tcb);
+  uint64_t lostTotal = tcb->m_lostBytesTotal;
+  m_freshLost = static_cast<uint32_t> (lostTotal - m_lastLostTotal);
+  m_lastLostTotal = lostTotal;
+
+  Time now = Simulator::Now ();
+  Time rtt = tcb->m_lastRtt.Get ();
+  if (rtt <= Seconds (0) || rtt == Time::Max ())
+    {
+      rtt = (m_rtProp == Time::Max ()) ? MilliSeconds (100) : m_rtProp;
+    }
+
+  // Keep one sample that is at least one round trip old: it describes the moment at
+  // which the data acknowledged now was sent.
+  while (m_flightHistory.size () > 1 && m_flightHistory[1].time <= now - rtt)
+    {
+      m_flightHistory.pop_front ();
+    }
+  if (m_flightHistory.empty ())
+    {
+      m_flightLost = m_freshLost;
+      m_flightTxInFlight = tcb->m_bytesInFlight.Get ();
+    }
+  else
+    {
+      m_flightLost = lostTotal - m_flightHistory.front ().lostTotal;
+      m_flightTxInFlight = m_flightHistory.front ().inflight;
+    }
+  m_flightHistory.push_back ({now, lostTotal, tcb->m_bytesInFlight.Get ()});
 }
 
 void
@@ -881,6 +949,7 @@ TcpBbr::SetCycleIndex (BbrBwPhase index)
   NS_LOG_FUNCTION (this << index);
   m_cycleIndex = index;
   m_pacingGain = PACING_GAIN_CYCLE [m_cycleIndex];
+  m_phaseTrace (m_state, m_cycleIndex, m_inflightHi);
 }
 
 void
@@ -930,14 +999,14 @@ TcpBbr::UpdateCongestionSignals (Ptr<TcpSocketState> tcb, const RateSample * rs)
       m_bwMax[1] = m_maxBwFilter.GetBest ();
     }
 
-  m_lossInRound |= (rs->m_bytesLoss > 0);
+  m_lossInRound |= (m_freshLost > 0);
 
   // Update bw and inflight data from latest round trip
   m_bwLatest = m_bwLatest > rs->m_deliveryRate ? m_bwLatest : rs->m_deliveryRate;
   uint32_t deliveredLatest = rs->m_delivered > 0 ? static_cast<uint32_t> (rs->m_delivered) : 0;
   m_inflightLatest = std::max (m_inflightLatest, deliveredLatest);
 
-  if ((rs->m_priorDelivered - m_lossRoundDelivered) > 0)
+  if (rs->m_priorDelivered < m_lossRoundDelivered)
     {
       return;
     }
@@ -945,6 +1014,10 @@ TcpBbr::UpdateCongestionSignals (Ptr<TcpSocketState> tcb, const RateSample * rs)
   // Per round trip updates
   m_lossRoundDelivered = m_delivered;
   m_lossRoundStart = 1;
+  m_prevRoundDeliveredStart = m_roundDeliveredStart;
+  m_prevRoundDeliveredEceStart = m_roundDeliveredEceStart;
+  m_roundDeliveredStart = m_delivered;
+  m_roundDeliveredEceStart = m_deliveredEce;
   AdaptLowerBounds (tcb);
 
   // Update latest filters
@@ -999,6 +1072,7 @@ TcpBbr::AdaptLowerBounds (Ptr<TcpSocketState> tcb)
           m_inflightLo = tcb->m_cWnd;
         }
       ecnInflightLo = m_inflightLo * (1 - (m_ecnAlpha * m_ecnFactor));
+      NS_LOG_DEBUG ("ECN cut: alpha=" << m_ecnAlpha << " inflight_lo " << m_inflightLo << " -> " << ecnInflightLo);
       if (m_enableExp)
         {
           uint64_t m_bwLoTmp = m_bwLo.GetBitRate () * (1 - (m_ecnAlpha * m_ecnFactor));
@@ -1087,6 +1161,7 @@ TcpBbr::AdaptUpperBounds (Ptr<TcpSocketState> tcb, const RateSample * rs)
       if (tcb->m_bytesInFlight > m_inflightHi)
         {
           m_inflightHi = tcb->m_bytesInFlight;
+          m_phaseTrace (m_state, m_cycleIndex, m_inflightHi);
         }
       
       if (m_enableExp && rs->m_deliveryRate > m_bwHi)
@@ -1119,7 +1194,7 @@ TcpBbr::CheckExcessiveLossStartup (Ptr<TcpSocketState> tcb, const RateSample * r
     }
 
   // Check loss rate at end of each round trip
-  if (rs->m_bytesLoss && m_startupLossEvents < 0xf)
+  if (m_freshLost && m_startupLossEvents < 0xf)
     {
       m_startupLossEvents++;
     }
@@ -1130,6 +1205,7 @@ TcpBbr::CheckExcessiveLossStartup (Ptr<TcpSocketState> tcb, const RateSample * r
     {
       m_isPipeFilled = true;
       m_inflightHi = InFlight(tcb, 1);
+      m_phaseTrace (m_state, m_cycleIndex, m_inflightHi);
     }
 
   if (m_lossRoundStart)
@@ -1143,21 +1219,28 @@ TcpBbr::IsInflightTooHigh (Ptr<TcpSocketState> tcb, const RateSample * rs)
 {
   NS_LOG_FUNCTION (this << tcb << rs);
 
-  if (rs->m_bytesLoss > 0 && tcb->m_bytesInFlight > 0)
+  // Loss rate over the last round trip: bytes lost during the flight of the data being
+  // acknowledged, against the data that was in flight when it was sent (Linux: rs->lost
+  // and rs->tx_in_flight). Comparing only the losses reported by one ACK, as the ported
+  // code did, needs more than 2% of the window to be lost at once.
+  if (m_flightLost > 0 && m_flightTxInFlight > 0)
     {
-      if (rs->m_bytesLoss > (tcb->m_bytesInFlight * m_lossThresh))
+      if (m_flightLost > (m_flightTxInFlight * m_lossThresh))
         {
           return true;
         }
     }
 
-  if (m_deliveredEce > 0 && rs->m_delivered > 0 && m_enableEcn)
+  uint32_t delivered = m_delivered - m_prevRoundDeliveredStart;
+  uint64_t deliveredEce = m_deliveredEce - m_prevRoundDeliveredEceStart;
+  if (deliveredEce > 0 && delivered > 0 && m_enableEcn)
     {
-      if (m_enableExp && m_deliveredEce > rs->m_delivered * m_ecnThresh)
+      double ceRatio = static_cast<double> (deliveredEce) / delivered;
+      if (m_enableExp && ceRatio > m_ecnThresh)
         {
           return true;
         }
-      else if (!m_enableExp && m_deliveredEce >= rs->m_delivered * m_ecnThresh)
+      else if (!m_enableExp && ceRatio >= m_ecnThresh)
         {
           return true;
         }
@@ -1174,6 +1257,7 @@ TcpBbr::HandleInflightTooHigh (Ptr<TcpSocketState> tcb, const RateSample * rs)
   if (!rs->m_isAppLimited)
     {
       m_inflightHi = std::max<uint32_t> (tcb->m_bytesInFlight, TargetInflight () * (1 - m_bbrBeta));
+      m_phaseTrace (m_state, m_cycleIndex, m_inflightHi);
       if (m_enableExp)
         {
           HandleInflightTooHighEcn ();
@@ -1239,20 +1323,22 @@ TcpBbr::ProbeInflightHighUpward (Ptr<TcpSocketState> tcb, const RateSample * rs)
 {
   NS_LOG_FUNCTION (this << tcb << rs);
 
-  // Don't grow inflight_hi if it is not fully used
-  if (!(rs->m_priorInFlight >= m_priorCwnd) || tcb->m_initialCWnd < m_inflightHi)
+  // Don't grow inflight_hi if it is not fully used (Linux: !is_cwnd_limited || cwnd < inflight_hi)
+  if (!tcb->m_isCwndLimited || tcb->m_cWnd < m_inflightHi)
     {
       m_bwProbeUpAcks = 0;
       return;
     }
 
-  // For each probe up count packet Acked, increase inflight_hi by 1
+  // For each m_bwProbeUpCount packets (S)Acked, increase inflight_hi by 1 packet
   m_bwProbeUpAcks += rs->m_ackedSacked;
-
-  if (m_bwProbeUpAcks >= m_bwProbeUpCount)
+  uint32_t upCountBytes = m_bwProbeUpCount * tcb->m_segmentSize;
+  if (m_bwProbeUpAcks >= upCountBytes)
     {
-      m_bwProbeUpAcks -= (m_bwProbeUpAcks / m_bwProbeUpCount) * m_bwProbeUpCount;
-      m_inflightHi += m_bwProbeUpAcks / m_bwProbeUpCount;
+      uint32_t delta = m_bwProbeUpAcks / upCountBytes;
+      m_bwProbeUpAcks -= delta * upCountBytes;
+      m_inflightHi += delta * tcb->m_segmentSize;
+      m_phaseTrace (m_state, m_cycleIndex, m_inflightHi);
     }
 
   if (m_roundStart)
@@ -1269,7 +1355,7 @@ TcpBbr::RaiseInflightHiSlope (Ptr<TcpSocketState> tcb)
   // Calculate packets (S)Acked per inflight_hi increment
   uint32_t roundGrowth = 1 << m_bwProbeUpRounds;
   m_bwProbeUpRounds = std::min<uint32_t> (m_bwProbeUpRounds + 1, 30);
-  m_bwProbeUpCount = std::max<uint32_t> (tcb->m_initialCWnd / roundGrowth, 1);
+  m_bwProbeUpCount = std::max<uint32_t> (tcb->m_cWnd / tcb->m_segmentSize / roundGrowth, 1);
 }
 
 uint32_t
@@ -1290,7 +1376,9 @@ bool
 TcpBbr::IsTimeToProbe (Ptr<TcpSocketState> tcb)
 {
   NS_LOG_FUNCTION (this << tcb);
-  bool isFullLength = (Simulator::Now () - m_cycleStamp) > m_rtProp;
+  // Time to probe again once the randomised 2-3 s wait since the start of DOWN has elapsed
+  // (the ported code used one RTprop here, which made the flow re-probe almost at once).
+  bool isFullLength = (Simulator::Now () - m_cycleStamp) > m_bwProbeWait;
 
   // If ECN marked and no ECN in ACK, reprobe
   if (m_enableExp && m_enableEcn && m_ecnInCycle && !m_lossInCycle && !m_isEce)
@@ -1318,7 +1406,6 @@ bool
 TcpBbr::IsTimeToCruise (Ptr<TcpSocketState> tcb)
 {
   NS_LOG_FUNCTION (this << tcb);
-  bool isFullLength = (Simulator::Now () - m_cycleStamp) > m_rtProp;
 
   // Reduce inflight to leave headroom
   if (tcb->m_bytesInFlight.Get () > InflightWithHeadroom ())
@@ -1326,7 +1413,10 @@ TcpBbr::IsTimeToCruise (Ptr<TcpSocketState> tcb)
       return false;
     }
 
-  return tcb->m_bytesInFlight.Get () <= InFlight (tcb, 1) || isFullLength;
+  // Hold the sub-unity gain of DOWN until inflight is back to one BDP ("drain to target",
+  // the default of Linux BBRv2). The ported code also left DOWN after one RTprop, which
+  // let the queue of the previous probe survive into CRUISE.
+  return tcb->m_bytesInFlight.Get () <= InFlight (tcb, 1);
 }
 
 bool
@@ -1335,7 +1425,9 @@ TcpBbr::IsTimeToProbeRenoCoexistence ()
   NS_LOG_FUNCTION (this);
   uint32_t rounds = m_bwProbeMaxRounds;
   uint32_t renoGain = 1;
-  uint32_t inflight = TargetInflight ();
+  // Reno-coexistence bound counted in packets (Linux: min(63, target inflight in packets)).
+  uint32_t segment = std::max<uint32_t> (m_minPipeCwnd / 4, 1);
+  uint32_t inflight = TargetInflight () / segment;
   rounds = std::min (rounds, inflight * renoGain);
   return m_roundsSinceProbe >= rounds;
 }
@@ -1410,6 +1502,9 @@ TcpBbr::EnterProbeDown (Ptr<TcpSocketState> tcb)
   ResetCongestionSignals ();
   m_bwProbeUpCount = std::numeric_limits<int>::max ();
   m_roundsSinceProbe = (int) m_uv->GetValue (0, m_bwProbeRandRounds);
+  // Randomised wall-clock wait until the next bandwidth probe: 2 s + U(0, 1 s), as in
+  // Linux BBRv2 (bw_probe_base_us + bw_probe_rand_us).
+  m_bwProbeWait = Seconds (2.0 + m_uv->GetValue (0, 1));
   m_cycleStamp = Simulator::Now ();
   m_ackPhase = BbrAckPhase::BBR_ACK_PROBE_STOPPING;
   m_nextRoundDelivered = m_delivered;
@@ -1497,8 +1592,8 @@ TcpBbr::UpdateEcn (Ptr<TcpSocketState> tcb, const RateSample * rs)
       return;
     }
 
-  uint32_t eceRatio = deliveredEce / delivered;
-  uint32_t alpha = (1 - m_ecnGain) * m_ecnAlpha;
+  double eceRatio = static_cast<double> (deliveredEce) / delivered;
+  double alpha = (1 - m_ecnGain) * m_ecnAlpha;
   alpha += m_ecnGain * eceRatio;
   m_ecnAlpha = alpha;
 
@@ -1509,7 +1604,7 @@ TcpBbr::UpdateEcn (Ptr<TcpSocketState> tcb, const RateSample * rs)
 }
 
 void
-TcpBbr::CheckEcnTooHighStartup (Ptr<TcpSocketState> tcb, const RateSample * rs, uint32_t ratio)
+TcpBbr::CheckEcnTooHighStartup (Ptr<TcpSocketState> tcb, const RateSample * rs, double ratio)
 {
   if (m_isPipeFilled || !m_enableEcn)
     {
@@ -1529,6 +1624,7 @@ TcpBbr::CheckEcnTooHighStartup (Ptr<TcpSocketState> tcb, const RateSample * rs, 
     {
       m_isPipeFilled = true;
       m_inflightHi = InFlight(tcb, 1);
+      m_phaseTrace (m_state, m_cycleIndex, m_inflightHi);
     }
 }
 
@@ -1537,7 +1633,11 @@ TcpBbr::GetSsThresh (Ptr<const TcpSocketState> tcb, uint32_t bytesInFlight)
 {
   NS_LOG_FUNCTION (this << tcb << bytesInFlight);
   SaveCwnd (tcb);
-  return tcb->m_initialSsThresh;
+  // TcpSocketBase sets cwnd = ssThresh when fast recovery ends. Returning the cwnd saved
+  // at recovery entry makes that step restore the window, as Linux BBR does. Returning
+  // the (unlimited) initial ssThresh instead left cwnd at UINT32_MAX, which then wrapped
+  // around in SetCwnd and collapsed to the 4-packet minimum after every recovery.
+  return m_priorCwnd;
 }
 
 Ptr<TcpCongestionOps>

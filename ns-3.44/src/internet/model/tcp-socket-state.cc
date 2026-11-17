@@ -113,6 +113,7 @@ TcpSocketState::TcpSocketState(const TcpSocketState& other)
       m_minRtt(other.m_minRtt),
       m_bytesInFlight(other.m_bytesInFlight),
       m_isCwndLimited(other.m_isCwndLimited),
+      m_lostBytesTotal(other.m_lostBytesTotal),
       m_srtt(other.m_srtt),
       m_lastRtt(other.m_lastRtt),
       m_ecnMode(other.m_ecnMode),

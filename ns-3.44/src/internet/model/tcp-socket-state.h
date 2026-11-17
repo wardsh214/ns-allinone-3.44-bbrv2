@@ -198,6 +198,7 @@ class TcpSocketState : public Object
 
     TracedValue<uint32_t> m_bytesInFlight{0}; //!< Bytes in flight
     bool m_isCwndLimited{false};              //!< Whether throughput is limited by cwnd
+    uint64_t m_lostBytesTotal{0}; //!< Running total of bytes newly marked lost while processing ACKs (never decreases)
     TracedValue<Time> m_srtt;                 //!< Smoothed RTT
     TracedValue<Time> m_lastRtt;              //!< RTT of the last (S)ACKed packet
 

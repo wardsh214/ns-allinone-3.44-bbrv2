@@ -25,9 +25,12 @@
 
 #include "ns3/tcp-congestion-ops.h"
 #include "ns3/traced-value.h"
+#include "ns3/traced-callback.h"
 #include "ns3/data-rate.h"
 #include "ns3/random-variable-stream.h"
 #include "ns3/windowed-filter.h"
+
+#include <deque>
 
 namespace ns3 {
 
@@ -537,6 +540,18 @@ protected:
   void BoundCwndForInflightModel (Ptr<TcpSocketState> tcb);
 
   /**
+   * \brief Track the bytes lost over the last round trip (BBRv2).
+   *
+   * Linux BBRv2 compares the packets lost during the flight of the data being
+   * acknowledged (rs->lost) with the data that was in flight when it was sent
+   * (rs->tx_in_flight). The ns-3 rate sample only reports the losses detected by
+   * the current ACK, so this keeps a one-round-trip history of the socket's
+   * running loss total and of the data in flight.
+   * \param tcb the socket state.
+   */
+  void UpdateFlightLoss (Ptr<TcpSocketState> tcb);
+
+  /**
    * \brief Update Ecn parameters (BBRv2).
    * \param tcb the socket state.
    * \param rs rate sample.
@@ -549,7 +564,7 @@ protected:
    * \param rs rate sample.
    * \param ratio the ratio of ece bytes delivered to total bytes delivered.
    */
-  void CheckEcnTooHighStartup (Ptr<TcpSocketState> tcb, const RateSample * rs, uint32_t ratio);
+  void CheckEcnTooHighStartup (Ptr<TcpSocketState> tcb, const RateSample * rs, double ratio);
 
 private:
   BbrMode_t   m_state        {BbrMode_t::BBR_STARTUP};           //!< Current state of BBR state machine
@@ -591,8 +606,8 @@ private:
   Time        m_srtt                        {Seconds (0)};       //!< Smoothed Round Trip Time Signal (Delay-BBR)
   Time        m_baseRtt                     {Time::Max ()};      //!< The base line Round Trip Time during the ProbeBW Phase (Delay-BBR)
   bool        m_congestionDelay             {false};             //!< A boolean to indicate congestion for Delay-BBR
-  double      m_alphaSrtt                   {9/10};              //!< The alpha value for calculating the smoother round trip time (Delay-BBR)
-  double      m_beta                        {6/5};               //!< The Beta value for congestion check for Delay-BBR
+  double      m_alphaSrtt                   {9.0/10};            //!< The alpha value for calculating the smoother round trip time (Delay-BBR)
+  double      m_beta                        {6.0/5};             //!< The Beta value for congestion check for Delay-BBR
   SequenceNumber32  m_sentPacketNum         {1};                 //!< The Sequence number of the most recent sent packet (Delay-BBR)
   uint32_t    m_inflightLo                  {std::numeric_limits<int>::max ()};                 //!< Lower (conservative) bound inflight data based on delivery/loss/ECN signals (BBRv2)
   uint32_t    m_inflightHi                  {std::numeric_limits<int>::max ()};                 //!< Upper (optimistic) bound inflight data based on delivery/loss/ECN signals (BBRv2)
@@ -608,11 +623,13 @@ private:
   uint32_t    m_startupLossEvents           {0};                 //!< The number of loss events in the current round trip for Startup (BBRv2)
   uint32_t    m_lossRoundDelivered          {0};                 //!< The delivered at the end of a loss round (BBRv2)
   uint32_t    m_lossRoundStart              {0};                 //!< The indicator of having delivered at the end of a loss round (BBRv2)
-  double      m_bbrBeta                     {3/10};              //!< Factor used to scale down inflight and rate for losses (BBRv2)
+  double      m_bbrBeta                     {3.0/10};            //!< Factor used to scale down inflight and rate for losses (BBRv2)
   uint32_t    m_fullLossCount               {8};                 //!< The number of loss marking events in Startup, exits Startup after >= N (BBRv2)
-  double      m_lossThresh                  {2/100};             //!< Loss threshold for inflight data (BBRv2)
+  double      m_lossThresh                  {2.0/100};            //!< Loss threshold for inflight data (BBRv2)
   uint32_t    m_bwProbeMaxRounds            {63};                //!< Max number of rounds to wait before probing for bandwidth (BBRv2)
   uint32_t    m_bwProbeRandRounds           {2};                 //!< Max amount of randomness to inject in round counting (BBRv2)
+  Time        m_bwProbeWait                 {Seconds (2)};       //!< Wall-clock wait in DOWN/CRUISE before the next bandwidth probe, drawn in [2 s, 3 s] every cycle (BBRv2)
+  Time        m_probeRttIntervalV2          {Seconds (5)};       //!< BBRv2 enters ProbeRTT when the RTprop estimate was not refreshed for this long (BBRv1: m_rtPropFilterLen, 10 s)
   uint32_t    m_roundsSinceProbe            {0};                 //!< The number of rounds since probe (BBRv2)
   uint32_t    m_bwProbeUpCount              {0};                 //!< The amount of packets delivered per increase in inflight_hi (BBRv2)
   uint32_t    m_bwProbeUpAcks               {0};                 //!< The amount of packets (S)Acked per increase in inflight_hi (BBRv2)
@@ -621,13 +638,13 @@ private:
   uint32_t    m_bwProbeSamples              {0};                 //!< The number of of rate samples reflected by the probed bw (BBRv2)
   bool        m_isRiskyProbe                {false};             //!< Indicates if the last Probe Up was stopped due to any risk (BBRv2)
   bool        m_prevProbeTooHigh            {false};             //!< Indicates if the last Probe Up went too high (BBRv2)
-  double      m_inflightHeadroom            {15/100};            //!< The fraction of unutilised headroom to leave in path upon high loss (BBRv2)
+  double      m_inflightHeadroom            {15.0/100};          //!< The fraction of unutilised headroom to leave in path upon high loss (BBRv2)
   uint32_t    m_alphaLastDelivered          {0};                 //!< The previous delivered bytes when the ECN was updated (BBRv2)
   uint32_t    m_alphaLastDeliveredEce       {0};                 //!< The previous delivered bytes with ece marked when the ECN was updated (BBRv2)
-  double      m_ecnFactor                   {1/3};               //!< The factor to reduce the inflight_lo once ECN is detected (BBRv2)
-  double      m_ecnThresh                   {1/2};               //!< The threshold at which CE ratio is max before probing is too much (BBRv2)
-  double      m_ecnGain                     {1/16};              //!< The factor for ECN mark ratio samples (BBRv2)
-  uint32_t    m_ecnAlpha                    {1};                 //!< Ecn alpha value (BBRv2)
+  double      m_ecnFactor                   {1.0/3};             //!< The factor to reduce the inflight_lo once ECN is detected (BBRv2)
+  double      m_ecnThresh                   {1.0/2};             //!< The threshold at which CE ratio is max before probing is too much (BBRv2)
+  double      m_ecnGain                     {1.0/16};            //!< The factor for ECN mark ratio samples (BBRv2)
+  double      m_ecnAlpha                    {1.0};               //!< Ecn alpha value (BBRv2)
   uint32_t    m_fullEcnCount                {2};                 //!< The max number of of round trips that startup can go with Ecn rate over the threshold before exiting (BBRv2)
   uint32_t    m_startupEcnRounds            {0};                 //!< The number of round trips the Ecn rate has been above threshold in startup (BBRv2)
   bool        m_enableEcn                   {false};             //!< Use Ecn or not (BBRv2)
@@ -635,6 +652,23 @@ private:
   bool        m_enableExp                   {false};             //!< Enable experimental changes for BBRv2
   uint32_t    m_bwProbeSampleOk             {0};                 //!< Indicates if the bw sample had low ECN/loss (BBRv2)
   bool        m_isEce                       {false};             //!< Set if an ECE was received in the latest ACK (BBRv2)
+  uint32_t    m_roundDeliveredStart         {0};                 //!< m_delivered at the start of the current loss round (BBRv2 ECN)
+  uint64_t    m_roundDeliveredEceStart      {0};                 //!< m_deliveredEce at the start of the current loss round (BBRv2 ECN)
+  uint32_t    m_prevRoundDeliveredStart     {0};                 //!< m_delivered at the start of the previous loss round (BBRv2 ECN)
+  uint64_t    m_prevRoundDeliveredEceStart  {0};                 //!< m_deliveredEce at the start of the previous loss round (BBRv2 ECN)
+  /// One entry of the round-trip loss history (BBRv2)
+  struct FlightSample
+  {
+    Time time;           //!< When the ACK was processed
+    uint64_t lostTotal;  //!< Socket's running total of lost bytes at that time
+    uint32_t inflight;   //!< Bytes in flight at that time
+  };
+  std::deque<FlightSample> m_flightHistory;                     //!< Per-ACK samples covering the last round trip (BBRv2)
+  uint64_t    m_lastLostTotal               {0};                 //!< Socket's running total of lost bytes at the previous ACK (BBRv2)
+  uint32_t    m_freshLost                   {0};                 //!< Bytes newly marked lost by the current ACK (BBRv2)
+  uint64_t    m_flightLost                  {0};                 //!< Bytes lost during the last round trip, Linux rs->lost (BBRv2)
+  uint32_t    m_flightTxInFlight            {0};                 //!< Bytes in flight one round trip ago, Linux rs->tx_in_flight (BBRv2)
+  TracedCallback<uint32_t, uint32_t, uint32_t> m_phaseTrace;   //!< Fired on state/ProbeBW-phase changes: (state, cycle index, inflight_hi)
 };
 
 } // namespace ns3

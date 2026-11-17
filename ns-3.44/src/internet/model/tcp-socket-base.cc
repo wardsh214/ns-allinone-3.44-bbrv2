@@ -1942,6 +1942,13 @@ TcpSocketBase::ReceivedAck(Ptr<Packet> packet, const TcpHeader& tcpHeader)
     if (m_congestionControl->HasCongControl())
     {
         uint32_t currentLost = m_txBuffer->GetLost();
+        if (currentLost > previousLost)
+        {
+            // Running total of freshly lost bytes, for congestion controls that need the loss
+            // rate over a round trip (BBRv2). Unlike 'lost' below, it does not count the bytes
+            // that leave the lost set when their retransmission is acknowledged.
+            m_tcb->m_lostBytesTotal += currentLost - previousLost;
+        }
         uint32_t lost =
             (currentLost > previousLost) ? currentLost - previousLost : previousLost - currentLost;
         auto rateSample = m_rateOps->GenerateSample(currentDelivered,
