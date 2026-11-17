@@ -16,6 +16,7 @@
 #include "ns3/internet-module.h"
 #include "ns3/point-to-point-module.h"
 #include "ns3/applications-module.h"
+#include "ns3/traffic-control-module.h"
 
 using namespace ns3;
 
@@ -98,6 +99,11 @@ int main(int argc, char* argv[])
     ipv4.SetBase("10.0.1.0", "255.255.255.0"); ipv4.Assign(dSBbr);
     ipv4.SetBase("10.0.2.0", "255.255.255.0"); ipv4.Assign(dSCubic);
     ipv4.SetBase("10.0.3.0", "255.255.255.0"); ipv4.Assign(dBn);
+    // ns-3 installs its default queue disc (FqCoDel) on every device when addresses are
+    // assigned. Remove it from the bottleneck, so that the DropTail device queue configured
+    // above is the only buffer: a plain tail-drop bottleneck of exactly queueSize.
+    TrafficControlHelper tch;
+    tch.Uninstall(dBn);
     ipv4.SetBase("10.0.4.0", "255.255.255.0");
     Ipv4InterfaceContainer iDBbr = ipv4.Assign(dDBbr);
     ipv4.SetBase("10.0.5.0", "255.255.255.0");

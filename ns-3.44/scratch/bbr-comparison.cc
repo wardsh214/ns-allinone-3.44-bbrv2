@@ -3,6 +3,7 @@
 #include "ns3/internet-module.h"
 #include "ns3/point-to-point-module.h"
 #include "ns3/applications-module.h"
+#include "ns3/traffic-control-module.h"
 #include "ns3/tcp-header.h"
 
 using namespace ns3;
@@ -39,6 +40,13 @@ TraceRetransmission(Ptr<OutputStreamWrapper> stream,
     *stream->GetStream() << Simulator::Now().GetSeconds() << ",1\n";
 }
 
+static void
+TracePhase(Ptr<OutputStreamWrapper> stream, uint32_t state, uint32_t cycle, uint32_t inflightHi)
+{
+    *stream->GetStream() << Simulator::Now().GetSeconds() << "," << state << "," << cycle << ","
+                         << inflightHi << "\n";
+}
+
 // ── Per-second throughput ────────────────────────────────────────────────────
 
 static void
@@ -71,9 +79,11 @@ int main(int argc, char* argv[])
 {
     std::string tcpVariant = "bbr";
     std::string queueSize  = "100p";
+    double      tpInterval = 1.0;
     CommandLine cmd;
     cmd.AddValue("tcpVariant", "TCP variant: bbr (BBRv1), bbrv2 (BBRv2) or cubic", tcpVariant);
     cmd.AddValue("queueSize", "Bottleneck DropTail queue size (e.g. 100p or 64000B)", queueSize);
+    cmd.AddValue("tpInterval", "Throughput sampling interval in seconds", tpInterval);
     cmd.Parse(argc, argv);
 
     // ── Socket defaults ──────────────────────────────────────────────────────
@@ -132,6 +142,11 @@ int main(int argc, char* argv[])
     Ipv4InterfaceContainer i1 = ipv4.Assign(d1);
     ipv4.SetBase("10.1.2.0", "255.255.255.0");
     Ipv4InterfaceContainer i2 = ipv4.Assign(d2);
+    // ns-3 installs its default queue disc (FqCoDel) on every device when addresses are
+    // assigned. Remove it from the bottleneck, so that the DropTail device queue configured
+    // above is the only buffer: a plain tail-drop bottleneck of exactly queueSize.
+    TrafficControlHelper tch;
+    tch.Uninstall(d2);
     Ipv4GlobalRoutingHelper::PopulateRoutingTables();
 
     // ── Applications ─────────────────────────────────────────────────────────
@@ -204,11 +219,19 @@ int main(int argc, char* argv[])
         sock + "/Retransmission",
         MakeBoundCallback(&TraceRetransmission, sRetx));
 
+    if (tcpVariant != "cubic")
+    {
+        Simulator::Schedule(Seconds(1.001), &Config::ConnectWithoutContext,
+            sock + "/CongestionOps/$ns3::TcpBbr/BbrPhase",
+            MakeBoundCallback(&TracePhase,
+                              MakeCsv(ascii, "phase-" + v + ".csv", "time,state,cycle,inflight_hi")));
+    }
+
     // Per-second throughput
     Ptr<PacketSink> sinkPtr = DynamicCast<PacketSink>(sinkApp.Get(0));
     static uint64_t lastRx = 0;
     lastRx = 0;
-    Simulator::Schedule(Seconds(2.0), &RecordThroughput, sTp, sinkPtr, std::ref(lastRx), 1.0);
+    Simulator::Schedule(Seconds(2.0), &RecordThroughput, sTp, sinkPtr, std::ref(lastRx), tpInterval);
 
     // ── Run ──────────────────────────────────────────────────────────────────
     std::cout << "\n"
