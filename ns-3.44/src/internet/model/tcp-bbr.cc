@@ -51,12 +51,12 @@ TcpBbr::GetTypeId (void)
                    MakeUintegerAccessor (&TcpBbr::m_bandwidthWindowLength),
                    MakeUintegerChecker<uint32_t> ())
     .AddAttribute ("RttWindowLength",
-                   "Length of bandwidth windowed filter",
+                   "Length of the RTprop (minimum RTT) windowed filter",
                    TimeValue (Seconds (10)),
                    MakeTimeAccessor (&TcpBbr::m_rtPropFilterLen),
                    MakeTimeChecker ())
     .AddAttribute ("ProbeRttDuration",
-                   "Length of bandwidth windowed filter",
+                   "Time to be spent in the ProbeRTT state",
                    TimeValue (MilliSeconds (200)),
                    MakeTimeAccessor (&TcpBbr::m_probeRttDuration),
                    MakeTimeChecker ())
@@ -76,7 +76,7 @@ TcpBbr::GetTypeId (void)
                    MakeDoubleAccessor (&TcpBbr::m_lambda),
                    MakeDoubleChecker<double> ())
     .AddAttribute ("EnableEcn",
-                   "Whether to use Ecn or not",
+                   "BBRv2: react to ECN marks (also enable ECN on the socket, UseEcn)",
                    BooleanValue (false),
                    MakeBooleanAccessor (&TcpBbr::m_enableEcn),
                    MakeBooleanChecker ())
@@ -881,13 +881,10 @@ TcpBbr::CwndEvent (Ptr<TcpSocketState> tcb,
     }
   else if (event == TcpSocketState::CA_EVENT_ECN_IS_CE)
     {
-      // BBRv2's per-ACK ECN-CE delivered accounting (m_deliveredEce) relied on
-      // extra fields the original ns-3.27 fork added to TcpSocketState and the
-      // rate sample (m_rs.m_priorDeliveredEce, etc.). Those do not exist in
-      // ns-3.44, so ECN-CE bookkeeping is disabled here. BBRv2 ECN support is
-      // opt-in (EnableEcn, default false) and is not used by the default
-      // loss-based comparison; wiring it up would require core rate-tracking
-      // changes in tcp-socket-base/tcp-rate-ops.
+      // Nothing to do here: BBRv2 counts CE-marked delivered data per ACK in
+      // CongControl (the socket sets ECN_ECE_RCVD while it processes an ACK that
+      // echoes CE) and compares the CE ratio of each round trip with m_ecnThresh.
+      // ECN is opt-in: set EnableEcn and enable ECN on the socket (UseEcn).
     }
 }
 

@@ -1,3 +1,16 @@
+// One flow over a bottleneck: BBRv1, BBRv2 or CUBIC.
+//
+//   sender --(1 Gbps, 1 ms)-- router ==== bottleneck (10 Mbps, 50 ms) ==== receiver
+//                                    [drop-tail queue of queueSize packets]
+//
+// Base RTT 104 ms, BDP about 85 packets. Writes CSVs to the current directory:
+// cwnd, RTT, last RTT, bytes in flight, pacing rate, ssthresh, RTO, rwnd, retransmissions,
+// throughput (every tpInterval s) and, for BBR, phase-<variant>.csv (state, ProbeBW phase,
+// inflight_hi).
+//
+//   ./ns3 run "bbr-comparison --tcpVariant=bbrv2 --queueSize=20p"
+//   ./ns3 run "bbr-comparison --tcpVariant=bbr --queueSize=200p --tpInterval=0.05"
+
 #include "ns3/core-module.h"
 #include "ns3/network-module.h"
 #include "ns3/internet-module.h"
