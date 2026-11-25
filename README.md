@@ -150,6 +150,20 @@ five random seeds (`--RngRun=1…5`).
 
 ---
 
+## Graphs
+
+The 24 graphs of the study are in `ns-3.44/results/`:
+
+- `sim-graphs/png/` (single-flow and two-flow experiments): A1/A2 RTT fairness, B1/B2 loss in a
+  shallow buffer, C1/C2 coexistence with CUBIC, D1/D2 ProbeRTT, E queue build-up and delay.
+- `multiflow/png/` (five-flow experiments, RED queue): N1 standing queue, N2 loss, N3 sharing,
+  N4 ProbeRTT, N5 shallow buffers, N6 RTT unfairness, N7 coexistence with CUBIC (BBRv1),
+  N8 ECN off/on, N9 five flows v1 vs v2, N10 ProbeRTT v1 vs v2, N11 queue in ProbeBW,
+  N12 shallow buffers v1 vs v2, N13 RTT fairness v1 vs v2, N14 coexistence v1 vs v2,
+  N15 BBRv2 flows joining one by one.
+
+---
+
 ## Results summary
 
 10 Mbps bottleneck. Five-flow results are averages over five random seeds.
